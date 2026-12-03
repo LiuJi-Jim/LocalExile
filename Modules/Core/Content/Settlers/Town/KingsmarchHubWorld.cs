@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Text;
 using GameServer.Core.Protocol.Instance;
+using GameServer.Core.World;
 using GameServer.Data.Ggpk;
 using GameServer.Data.Terrain.Generation;
 using G = global::Game;
@@ -271,33 +272,55 @@ public static class KingsmarchHubWorld
         finally { Program.ViewOf.Value = previousView; }
     }
 
-    // ---- ObjectUse: clicking Kingsmarch interactables opens exact 0x007b windows ------------------------------------
+    // ---- ObjectUse: Kingsmarch interactables and placed hideout Recombinators --------------------------------------
 
     public static async Task<bool> OnObjectUseAsync(Player player, InstanceTransfer.UseSkillOnObject use, double requestedAt)
     {
-        if (!use.InitialPress || !IsKingsmarch(player)) return false;
-        if (!TryGetOrRebuildVisuals(player, out var visuals)) return false;
+        if (!use.InitialPress) return false;
 
+        bool inKingsmarch = IsKingsmarch(player);
         InteractableEntry? entry;
-        lock (visuals.Gate)
-            visuals.Interactables.TryGetValue(use.TargetId, out entry);
+        if (inKingsmarch)
+        {
+            if (!TryGetOrRebuildVisuals(player, out var visuals)) return false;
+            lock (visuals.Gate)
+                visuals.Interactables.TryGetValue(use.TargetId, out entry);
+        }
+        else
+        {
+            if (HideoutCatalog.ByArea(player.Layout.Hash) is null) return false;
+            HideoutCatalog.Doodad? bench;
+            lock (player.HideoutDoodads) bench = player.HideoutDoodads.GetValueOrDefault(use.TargetId);
+            if (bench?.Type != TypeRecombinatingBench) return false;
+            entry = new(use.TargetId, bench.X, bench.Y, InstanceVillage.RecombinatorWindowUi, 0, "Recombinating Bench");
+        }
         if (entry is null) return false;
 
-        if (!G.TryBeginObjectWalk(player, requestedAt, entry.X, entry.Y, 4, out var walk))
+        int size = inKingsmarch ? 4 : player.StationaryInteractionSize(use.TargetId);
+        if (!G.TryBeginObjectWalk(player, requestedAt, entry.X, entry.Y, size, out var walk))
             return true;
 
-        var (action, now, _, _, arrive) = walk;
+        var (action, now, _, stop, arrive) = walk;
         if (arrive > now) await G.AreaDelay(player, arrive - now);
-        if (!G.PlayerActionCurrent(player, action)) return true;
+        if (!StillAtObject()) return true;
 
         // Sync fresh town state right before opening the window so timers & balances are exact.
         await VillageTownService.TickPlayerAsync(player);
         await Operations.OperationsSubsystem.TickOperationsAsync(player, 0.0);
         await VillageTownService.SyncStateAsync(player);
         await Program.Send(player, InstanceWaypoints.OpenUi(entry.ScreenKind, entry.Param1),
-            $"0x007b kingsmarch open {entry.Label} (kind=0x{entry.ScreenKind:x2}, p1={entry.Param1})",
-            still: () => G.PlayerActionCurrent(player, action));
+            $"0x007b {(inKingsmarch ? "kingsmarch" : "hideout")} open {entry.Label} (kind=0x{entry.ScreenKind:x2}, p1={entry.Param1})",
+            still: StillAtObject);
         return true;
+
+        bool StillAtObject()
+        {
+            if (!G.PlayerActionCurrent(player, action)) return false;
+            if (inKingsmarch) return true;
+            lock (player.HideoutDoodads)
+                return player.HideoutDoodads.GetValueOrDefault(use.TargetId) is { Type: TypeRecombinatingBench } bench
+                    && PlayerWalk.InWalkUpRange(stop, (bench.X, bench.Y), size);
+        }
     }
 
     // ---- Live StateMachine updates when town state mutates ----------------------------------------------------------

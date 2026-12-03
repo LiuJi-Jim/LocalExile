@@ -62,6 +62,31 @@ public sealed class SettlersIntegrityTests
     }
 
     [Fact]
+    public async Task Placed_hideout_recombinator_click_opens_the_recombination_window()
+    {
+        const string name = "HideoutRecombinator";
+        const string type = "Metadata/MiscellaneousObjects/Settlers/RecombinatingBench";
+        const uint bench = 0x4000011;
+        var player = new Player(new AreaLayout(0xe3ca, "HideoutBlankSea", 300, 300, 100, 100, null, []), 1, 1)
+        {
+            Instance = new InstanceState(),
+            Character = { Account = name, Name = name, League = "Standard" },
+            PlayerLife = 100,
+        };
+        player.HideoutDoodads[bench] = new("deco:1", 0, type, null, 101, 101, 0, 0);
+        player.HideoutDoodads[bench + 1] = new("deco:2", 0, "OtherDecoration", null, 101, 101, 0, 0);
+        Program.DriveByServer(player, name);
+        var click = new InstanceTransfer.UseSkillOnObject(bench, 0x0266, 1, InstanceTransfer.InitialPressFlag);
+        var history = Program.HistoryFor(player.Connection.Session.Ciphers);
+        string window = Convert.ToHexString(InstanceWaypoints.OpenUi(InstanceVillage.RecombinatorWindowUi));
+
+        Assert.False(await KingsmarchHubWorld.OnObjectUseAsync(player, click with { TargetId = bench + 1 }, 0));
+        Assert.DoesNotContain(history.Lines(), line => line.EndsWith(window, StringComparison.Ordinal));
+        Assert.True(await KingsmarchHubWorld.OnObjectUseAsync(player, click, 0));
+        Assert.Single(history.Lines(), line => line.EndsWith(window, StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task Village_rewards_claims_are_store_authoritative_across_concurrent_sessions()
     {
         OperationsData.EnsureLoaded();
